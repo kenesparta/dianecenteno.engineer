@@ -1,0 +1,116 @@
+name: Release website and CV
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      S3_BUCKET: dianecenteno-site
+      AWS_REGION: us-east-1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install Typst
+        uses: typst-community/setup-typst@fee4b65b091cc546f02ce3be15fad8760f38a108 # v5.3.0
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Audit dependencies
+        run: pnpm audit --audit-level=high
+
+      - name: Typecheck, test, and build website + Typst CV
+        run: make check
+
+      - name: Upload generated CV PDF artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diane-centeno-cv
+          path: dist/cv/cv.pdf
+          if-no-files-found: error
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Publish static bundle and CV to S3
+        run: |
+          set -euo pipefail
+
+          # 1. Upload content-hashed CSS and WOFF2 assets first (with explicit MIME types
+          #    so X-Content-Type-Options: nosniff never sees a guessed type).
+          for css in dist/assets/*.css; do
+            aws s3 cp "$css" "s3://${S3_BUCKET}/assets/$(basename "$css")" \
+              --content-type "text/css; charset=utf-8" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          for font in dist/assets/*.woff2; do
+            aws s3 cp "$font" "s3://${S3_BUCKET}/assets/$(basename "$font")" \
+              --content-type "font/woff2" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          # 2. Sync stable-path images and CV PDF.
+          aws s3 sync dist/img/ "s3://${S3_BUCKET}/img/" \
+            --delete \
+            --cache-control "public, max-age=86400"
+
+          aws s3 cp dist/cv/cv.pdf "s3://${S3_BUCKET}/cv/cv.pdf" \
+            --content-type "application/pdf" \
+            --cache-control "public, max-age=3600"
+
+          # 3. Publish pre-rendered HTML, sitemap, and robots last so every referenced
+          #    asset is already live in S3.
+          aws s3 cp dist/index.html "s3://${S3_BUCKET}/index.html" \
+            --content-type "text/html; charset=utf-8" \
+            --cache-control "public, max-age=300"
+
+          aws s3 cp dist/404.html "s3://${S3_BUCKET}/404.html" \
+            --content-type "text/html; charset=utf-8" \
+            --cache-control "public, max-age=300"
+
+          aws s3 cp dist/sitemap.xml "s3://${S3_BUCKET}/sitemap.xml" \
+            --content-type "application/xml; charset=utf-8" \
+            --cache-control "public, max-age=300"
+
+          aws s3 cp dist/robots.txt "s3://${S3_BUCKET}/robots.txt" \
+            --content-type "text/plain; charset=utf-8" \
+            --cache-control "public, max-age=300"
+
+          # 4. Prune superseded hashed assets from previous releases.
+          aws s3 sync dist/assets/ "s3://${S3_BUCKET}/assets/" \
+            --delete \
+            --size-only \
+            --cache-control "public, max-age=31536000, immutable"
+
+      - name: Invalidate mutable paths on CloudFront
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --paths "/index.html" "/404.html" "/sitemap.xml" "/robots.txt" "/cv/cv.pdf"

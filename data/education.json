@@ -1,0 +1,18 @@
+[
+  {
+    "id": 1,
+    "institucion": "Universidad Nacional de San Cristóbal de Huamanga",
+    "siglas": "UNSCH",
+    "ubicacion": "Ayacucho - Perú",
+    "anio": "2017",
+    "grado": "Ingeniera Agrónoma, perteneciente al tercio superior."
+  },
+  {
+    "id": 2,
+    "institucion": "Universidad Nacional de San Cristóbal de Huamanga",
+    "siglas": "UNSCH",
+    "ubicacion": "Ayacucho - Perú",
+    "anio": "2019",
+    "grado": "Egresada de la Maestría en Ciencias Económicas, Mención Gestión Empresarial."
+  }
+]
