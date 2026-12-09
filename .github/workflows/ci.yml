@@ -33,7 +33,7 @@ jobs:
           cache: "pnpm"
 
       - name: Install Typst
-        uses: typst-community/setup-typst@fee4b65b091cc546f02ce3be15fad8760f38a108 # v5.3.0
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
