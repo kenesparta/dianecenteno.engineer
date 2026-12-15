@@ -26,6 +26,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Check for documentation-only changes
+        id: changes
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Only skip a known parent diff. Compare both sides of renames.
+          if [[ -n "$BASE" && "$(git rev-parse --verify HEAD^1 2>/dev/null)" == "$BASE" ]] &&
+             git diff --quiet --no-renames "$BASE" HEAD -- . ':(top,glob,exclude)README.md'; then
+            echo 'docs=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -46,9 +58,11 @@ jobs:
         run: pnpm audit --audit-level=high
 
       - name: Typecheck, test, and build website + Typst CV
+        if: steps.changes.outputs.docs != 'true'
         run: make check
 
       - name: Upload generated CV PDF artifact
+        if: steps.changes.outputs.docs != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diane-centeno-cv
