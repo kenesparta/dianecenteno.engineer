@@ -7,10 +7,15 @@ on:
 
 permissions: {}
 
+# One release at a time: an older tag must not finish last and overwrite a newer one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -24,25 +29,23 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install cargo-leptos and cargo-audit
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          node-version: "24"
-          cache: "pnpm"
+          tool: cargo-leptos@0.3.11,cargo-audit
+
+      - name: Audit dependencies
+        # The runner's own toolchain: plain `cargo` would download the pinned one.
+        run: cargo +stable audit --deny yanked --deny unsound
+
+      # No build cache: what ships is compiled from scratch.
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
 
       - name: Install Typst
         uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Audit dependencies
-        run: pnpm audit --audit-level=high
-
-      - name: Typecheck, test, and build website + Typst CV
+      - name: Lint, test, and build website + Typst CV
         run: make check
 
       - name: Upload generated CV PDF artifact
@@ -62,19 +65,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 1. Upload content-hashed CSS and WOFF2 assets first (with explicit MIME types
-          #    so X-Content-Type-Options: nosniff never sees a guessed type).
-          for css in dist/assets/*.css; do
-            aws s3 cp "$css" "s3://${S3_BUCKET}/assets/$(basename "$css")" \
-              --content-type "text/css; charset=utf-8" \
-              --cache-control "public, max-age=31536000, immutable"
-          done
-
-          for font in dist/assets/*.woff2; do
-            aws s3 cp "$font" "s3://${S3_BUCKET}/assets/$(basename "$font")" \
-              --content-type "font/woff2" \
-              --cache-control "public, max-age=31536000, immutable"
-          done
+          # 1. Upload content-hashed assets first (with explicit MIME types so
+          #    X-Content-Type-Options: nosniff never sees a guessed type). The glue
+          #    goes after the WASM it loads.
+          publish_hashed() {
+            for file in dist/assets/*."$1"; do
+              aws s3 cp "$file" "s3://${S3_BUCKET}/assets/$(basename "$file")" \
+                --content-type "$2" \
+                --cache-control "public, max-age=31536000, immutable"
+            done
+          }
+          publish_hashed css "text/css; charset=utf-8"
+          publish_hashed woff2 "font/woff2"
+          publish_hashed wasm "application/wasm"
+          publish_hashed js "text/javascript; charset=utf-8"
 
           # 2. Sync stable-path images and CV PDF.
           aws s3 sync dist/img/ "s3://${S3_BUCKET}/img/" \

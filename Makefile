@@ -1,30 +1,44 @@
-.PHONY: help dev build build/web build/cv preview typecheck test check clean
+.PHONY: help dev build build/web build/cv preview lint lint/native lint/wasm test check clean
+
+# Read by build.rs: the footer year and the sitemap date, the same in both builds.
+export BUILD_DATE ?= $(shell date -u +%F)
+
+SITE := $(or $(CARGO_TARGET_DIR),target)/release/dianecenteno
 
 help: ## Show available targets
 	@awk 'BEGIN { FS = ":.*## ?" } /^[a-zA-Z0-9\/_-]+:.*##/ { printf "%-16s%s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-dev: ## Start local Vite dev server (compiles /cv/cv.pdf on demand)
-	@pnpm run dev
+dev: ## Start the dev server with live reload (compiles /cv/cv.pdf on demand)
+	@cargo leptos watch
 
-build/web: ## Build static pre-rendered SEO site into dist/
-	@pnpm run build
+build/web: ## Prerender the site and its WASM into dist/
+	@cargo leptos build --release
+	@$(SITE) export
 
 build/cv: ## Compile Typst CV into dist/cv/cv.pdf (deterministic bundled fonts)
 	@mkdir -p dist/cv
 	@typst compile --root . cv/main.typ dist/cv/cv.pdf --font-path fonts --ignore-system-fonts
 
-build: build/web build/cv ## Build both the static SEO website and dist/cv/cv.pdf
+build: ## Build both the static website and dist/cv/cv.pdf
+	@$(MAKE) build/web
+	@$(MAKE) build/cv
 
-preview: build ## Preview the production dist/ bundle locally
-	@pnpm run preview
+preview: build ## Serve dist/ locally under the production Content-Security-Policy
+	@$(SITE) preview
 
-typecheck: ## Run strict TypeScript typecheck (tsc --noEmit)
-	@pnpm run typecheck
+lint/native: ## Check formatting and lint the native build
+	@cargo fmt --all --check
+	@cargo clippy --locked --workspace --all-targets --features ssr -- -D warnings
 
-test: ## Run unit, schema, and SEO tests (node:test)
-	@pnpm test
+lint/wasm: ## Lint the WASM build
+	@cargo clippy --locked --lib --features hydrate --target wasm32-unknown-unknown --target-dir target/front -- -D warnings
 
-check: typecheck test build ## Full local CI check (types + tests + web + Typst CV)
+lint: lint/native lint/wasm ## Lint both builds
 
-clean: ## Remove generated dist/ directory and stray PDFs
-	@rm -rf dist *.pdf
+test: ## Run the unit, data and SEO tests
+	@cargo test --locked --workspace --features ssr
+
+check: lint test build ## Full local CI check (lints + tests + web + Typst CV)
+
+clean: ## Remove the generated dist/ and target/ directories and stray PDFs
+	@rm -rf dist target *.pdf

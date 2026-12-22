@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
 
@@ -39,25 +39,33 @@ jobs:
             echo 'docs=true' >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Install cargo-leptos and cargo-audit
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          node-version: "24"
-          cache: "pnpm"
-
-      - name: Install Typst
-        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          tool: cargo-leptos@0.3.11,cargo-audit
 
       - name: Audit dependencies
-        run: pnpm audit --audit-level=high
+        # The runner's own toolchain: plain `cargo` would download the pinned one.
+        run: cargo +stable audit --deny yanked --deny unsound
 
-      - name: Typecheck, test, and build website + Typst CV
+      - name: Install the pinned Rust toolchain
+        if: steps.changes.outputs.docs != 'true'
+        run: rustup toolchain install
+
+      # Pull requests reuse main's cache. cargo-leptos keeps the wasm-bindgen
+      # and wasm-opt binaries it downloads in its own directory.
+      - name: Cache Rust dependencies
+        if: steps.changes.outputs.docs != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: ~/.cache/cargo-leptos
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+
+      - name: Install Typst
+        if: steps.changes.outputs.docs != 'true'
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
+
+      - name: Lint, test, and build website + Typst CV
         if: steps.changes.outputs.docs != 'true'
         run: make check
 
