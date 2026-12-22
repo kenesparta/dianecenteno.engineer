@@ -46,7 +46,7 @@ make clean      # Remove dist/ and target/
 Infrastructure (Route 53 + DNSSEC, ACM, OAC-locked S3 bucket `dianecenteno-site`, CloudFront HTTP/2+3, and GitHub OIDC role) is managed in `personal-infra`.
 
 - Pushing to `main` runs `.github/workflows/ci.yml` (audit, lints, tests, website + Typst build, CV artifact upload).
-- Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, publishing `dist/` + `dist/cv/cv.pdf` to S3 via OIDC (`AWS_ROLE_ARN` secret + `CLOUDFRONT_DISTRIBUTION_ID` repository variable) and invalidating CloudFront.
+- Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, publishing `dist/` + `dist/cv/cv.pdf` to S3 via OIDC (`AWS_ROLE_ARN` secret + `CLOUDFRONT_DISTRIBUTION_ID` repository variable) and invalidating CloudFront. The footer shows the release being served, as `v2.0.0 · 9b49e0b` (tag and commit); local builds show `dev`.
 
 **Content-Security-Policy.** CloudFront sets it, in `personal-infra`'s `terraform/static-dianecenteno.tf`. The WASM runs only if that policy has these two directives; under the original `script-src 'none'` visitors get the full prerendered page, but the browser blocks the WASM:
 

@@ -403,6 +403,14 @@ main {
   color: var(--color-ink);
 }
 
+/* Release stamp: version tag and commit. */
+.site-version {
+  margin: 0.25rem 0 0;
+  font-weight: 400;
+  font-size: 0.8rem;
+  color: var(--color-ink-muted);
+}
+
 /* ── 404 Page ─────────────────────────────────────────────────────────────── */
 
 .not-found-wrap {
