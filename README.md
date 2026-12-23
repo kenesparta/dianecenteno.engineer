@@ -59,10 +59,10 @@ Every change reaches `main` through a pull request whose `verify` check passes. 
 Infrastructure (Route 53 + DNSSEC, ACM, OAC-locked S3 bucket `dianecenteno-site`, CloudFront HTTP/2+3, and GitHub OIDC role) is managed in `personal-infra`.
 
 - Pushing to `main` runs `.github/workflows/ci.yml` (audit, lints, tests, website + Typst build, CV artifact upload).
-- Pushing a `vX.Y.Z` tag on a commit of `main` runs `.github/workflows/release.yml`. Its `build` job compiles the site without any AWS access; its `deploy` job, the only one that can assume the AWS role, runs none of that code and only copies the result, publishing `dist/` + `dist/cv/cv.pdf` to S3 via OIDC (`AWS_ROLE_ARN` secret + `CLOUDFRONT_DISTRIBUTION_ID` repository variable) and invalidating CloudFront. The footer shows the release being served, as `v2.0.0 · 9b49e0b` (tag and commit); local builds show `dev`.
+- Pushing a `vX.Y.Z` tag on a commit of `main` runs `.github/workflows/release.yml`. Its `build` job compiles the site without any AWS access; its `deploy` job, the only one that can assume the AWS role, waits for the owner's approval in the `release` environment, runs none of that code and only copies the result, publishing `dist/` + `dist/cv/cv.pdf` to S3 via OIDC (the environment's `AWS_ROLE_ARN` secret + `CLOUDFRONT_DISTRIBUTION_ID` repository variable) and invalidating CloudFront. The footer shows the release being served, as `v2.0.0 · 9b49e0b` (tag and commit); local builds show `dev`.
 - Once the site serves the new version, the `publish` job adds it to [Releases](https://github.com/kenesparta/dianecenteno.engineer/releases), with notes made from the merged pull requests. The title and the notes can be edited there.
 
-To release, raise the version in `Cargo.toml` and `Cargo.lock` in a pull request. After it merges, push a signed tag on that commit. A tag that is not annotated, signed and on `main` is refused, and a tag cannot be moved or deleted afterwards.
+To release, raise the version in `Cargo.toml` and `Cargo.lock` in a pull request. After it merges, push a signed tag on that commit, then approve the deployment on the run's page. While one release waits, only the newest of the later ones is kept. A tag that is not annotated, signed and on `main` is refused, and a tag cannot be moved or deleted afterwards.
 
 ```bash
 git fetch origin && git tag -s v2.0.3 -m v2.0.3 origin/main && git push origin v2.0.3
