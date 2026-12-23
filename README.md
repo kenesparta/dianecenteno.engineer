@@ -41,6 +41,12 @@ make test       # Run unit, data, and SEO tests
 make clean      # Remove dist/ and target/
 ```
 
+## Images
+
+Images in `public/img/` must have no metadata, because a phone writes the location of a photo there. The build rejects them. Exporting with `cwebp photo.jpg -o public/img/galery/024.webp` leaves it out.
+
+Run `make test` before pushing a new image: the repository is public, and so is its history.
+
 ## Deployment
 
 Infrastructure (Route 53 + DNSSEC, ACM, OAC-locked S3 bucket `dianecenteno-site`, CloudFront HTTP/2+3, and GitHub OIDC role) is managed in `personal-infra`.
