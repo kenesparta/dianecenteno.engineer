@@ -32,5 +32,4 @@ jobs:
           fallback: none
 
       - name: Audit dependencies
-        # The runner's own toolchain: plain `cargo` would download the pinned one.
-        run: cargo +stable audit --deny yanked --deny unsound
+        run: make security

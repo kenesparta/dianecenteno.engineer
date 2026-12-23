@@ -1,4 +1,4 @@
-.PHONY: help dev build build/web build/cv preview lint lint/native lint/wasm test check clean
+.PHONY: help dev build build/web build/cv preview lint lint/native lint/wasm test check security clean
 
 # Read by build.rs: the footer year and the sitemap date, the same in both builds.
 export BUILD_DATE ?= $(shell date -u +%F)
@@ -39,6 +39,10 @@ test: ## Run the unit, data and SEO tests
 	@cargo test --locked --workspace --features ssr
 
 check: lint test build ## Full local CI check (lints + tests + web + Typst CV)
+
+# The stable toolchain, because plain `cargo` would download the pinned one in CI.
+security: ## Audit the dependencies for advisories, yanked and unsound crates
+	@cargo +stable audit --deny yanked --deny unsound
 
 clean: ## Remove the generated dist/ and target/ directories and stray PDFs
 	@rm -rf dist target *.pdf

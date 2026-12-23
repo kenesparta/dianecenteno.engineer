@@ -7,6 +7,8 @@ on:
   pull_request:
     branches:
       - main
+    # `edited`: a new title is checked too.
+    types: [opened, edited, synchronize, reopened]
 
 permissions: {}
 
@@ -26,7 +28,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          # The next step reads every commit of the pull request.
+          fetch-depth: 0
+
+      - name: Check the branch, the title and the commits
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository && '--fork' || '' }}
+        run: python3 .github/working-tree/guard.py pr ${FORK:+"$FORK"} -- "$BRANCH" "$TITLE" "$BASE" "$HEAD_SHA"
+
       - name: Check for documentation-only changes
         id: changes
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
@@ -55,8 +69,7 @@ jobs:
           fallback: none
 
       - name: Audit dependencies
-        # The runner's own toolchain: plain `cargo` would download the pinned one.
-        run: cargo +stable audit --deny yanked --deny unsound
+        run: make security
 
       - name: Install the pinned Rust toolchain
         if: steps.changes.outputs.docs != 'true'
