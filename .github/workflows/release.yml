@@ -13,26 +13,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Runs the code of every dependency (build scripts, macros, downloaded tools),
+  # so it has no way to reach AWS: `id-token: write` belongs to `deploy` alone.
+  build:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write
-    env:
-      S3_BUCKET: dianecenteno-site
-      AWS_REGION: us-east-1
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, for the next step.
+          fetch-depth: 0
+
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main: only merged commits are released"
+            exit 1
+          fi
 
       - name: Install cargo-leptos and cargo-audit
         uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-leptos@0.3.11,cargo-audit
+          # Only the action's own checksummed downloads.
+          fallback: none
 
       - name: Audit dependencies
         # The runner's own toolchain: plain `cargo` would download the pinned one.
@@ -44,6 +53,8 @@ jobs:
 
       - name: Install Typst
         uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
+        with:
+          typst-version: 0.15.1
 
       # The footer's release stamp (src/app/components/site_footer.rs).
       - name: Lint, test, and build website + Typst CV
@@ -58,6 +69,32 @@ jobs:
           name: diane-centeno-cv
           path: dist/cv/cv.pdf
           if-no-files-found: error
+
+      - name: Hand the site over to the deploy job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          retention-days: 7
+          path: dist/
+          if-no-files-found: error
+
+  # Holds the AWS credentials, so it only copies files: no checkout, no build.
+  deploy:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    env:
+      S3_BUCKET: dianecenteno-site
+      AWS_REGION: us-east-1
+
+    steps:
+      - name: Download the built site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: dist
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -118,7 +155,9 @@ jobs:
             --cache-control "public, max-age=31536000, immutable"
 
       - name: Invalidate mutable paths on CloudFront
+        env:
+          DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
         run: |
           aws cloudfront create-invalidation \
-            --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" \
+            --distribution-id "$DISTRIBUTION_ID" \
             --paths "/index.html" "/404.html" "/sitemap.xml" "/robots.txt" "/cv/cv.pdf"
