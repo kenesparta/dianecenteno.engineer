@@ -80,7 +80,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
-          retention-days: 7
+          # Only the deploy job of this run reads it.
+          retention-days: 1
           path: dist/
           if-no-files-found: error
 
@@ -166,4 +167,4 @@ jobs:
         run: |
           aws cloudfront create-invalidation \
             --distribution-id "$DISTRIBUTION_ID" \
-            --paths "/index.html" "/404.html" "/sitemap.xml" "/robots.txt" "/cv/cv.pdf"
+            --paths "/index.html" "/404.html" "/sitemap.xml" "/robots.txt" "/cv/cv.pdf" "/img/*"

@@ -47,6 +47,8 @@ Images in `public/img/` must have no metadata, because a phone writes the locati
 
 Run `make test` before pushing a new image: the repository is public, and so is its history.
 
+Only the images named in `data/*.json` are published. To take one offline, remove it there and release: the release deletes it from S3 and from CloudFront's cache. Browsers that already loaded it can keep it for a day.
+
 ## Deployment
 
 Infrastructure (Route 53 + DNSSEC, ACM, OAC-locked S3 bucket `dianecenteno-site`, CloudFront HTTP/2+3, and GitHub OIDC role) is managed in `personal-infra`.
