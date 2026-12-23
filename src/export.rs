@@ -7,6 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use leptos::prelude::LeptosOptions;
 
+use crate::content::{EXPERIENCES, PROFILE, SKILLS};
 use crate::document::{self, Assets};
 use crate::{bundle, seo};
 
@@ -19,7 +20,10 @@ pub fn run(options: &LeptosOptions) -> Result<()> {
     if dist.exists() {
         fs::remove_dir_all(dist).context("cannot clear dist/")?;
     }
-    copy_dir(&Path::new(PUBLIC).join("img"), &dist.join("img"))?;
+    for image in images() {
+        let file = image.trim_start_matches('/');
+        write(&dist.join(file), read(&Path::new(PUBLIC).join(file))?)?;
+    }
 
     let name = &options.output_name;
     let pkg = Path::new(&*options.site_root).join(&*options.site_pkg_dir);
@@ -54,6 +58,17 @@ pub fn run(options: &LeptosOptions) -> Result<()> {
     write(&dist.join("robots.txt"), seo::robots_txt())
 }
 
+/// The images the page shows. The others in `public/img/` are not published, so
+/// removing one from `data/*.json` takes it off the site.
+fn images() -> impl Iterator<Item = &'static str> {
+    let photos = EXPERIENCES.iter().map(|entry| entry.photo.src);
+    let logos = SKILLS.iter().map(|skill| skill.logo.src);
+    [PROFILE.portrait.src]
+        .into_iter()
+        .chain(photos)
+        .chain(logos)
+}
+
 /// Writes `dist/assets/<stem>-<hash>.<extension>` and returns its file name.
 fn write_hashed(dist: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Result<String> {
     let mut hasher = DefaultHasher::new();
@@ -61,19 +76,6 @@ fn write_hashed(dist: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Resul
     let file = format!("{stem}-{:016x}.{extension}", hasher.finish());
     write(&dist.join("assets").join(&file), bytes)?;
     Ok(file)
-}
-
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
-    for entry in fs::read_dir(from).with_context(|| format!("cannot list {}", from.display()))? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            write(&target, read(&entry.path())?)?;
-        }
-    }
-    Ok(())
 }
 
 fn files(dir: &Path) -> Result<Vec<String>> {
@@ -97,4 +99,25 @@ fn write(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     fs::write(path, content).with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn exactly_the_images_the_pages_link_are_published() {
+        let assets = Assets {
+            css: "/assets/site.css".into(),
+            js: "/assets/site.js".into(),
+        };
+        let html = document::index(&assets, None) + &document::not_found(&assets);
+        let linked: BTreeSet<&str> = html
+            .match_indices("/img/")
+            .filter_map(|(start, _)| html[start..].split('"').next())
+            .collect();
+        assert_eq!(images().collect::<BTreeSet<_>>(), linked);
+    }
 }
