@@ -29,12 +29,11 @@ jobs:
           # The whole history, for the next step.
           fetch-depth: 0
 
-      - name: Check that the tag is on main
-        run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$GITHUB_REF_NAME is not on main: only merged commits are released"
-            exit 1
-          fi
+      - name: Require a protected, signed tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: bash .github/verify-release-tag.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"
 
       # cargo-leptos needs the CLI of exactly this version, and would download it
       # unchecked. If install-action does not know it yet, update that action first.
@@ -52,8 +51,7 @@ jobs:
           fallback: none
 
       - name: Audit dependencies
-        # The runner's own toolchain: plain `cargo` would download the pinned one.
-        run: cargo +stable audit --deny yanked --deny unsound
+        run: make security
 
       # No build cache: what ships is compiled from scratch.
       - name: Install the pinned Rust toolchain
@@ -168,3 +166,36 @@ jobs:
           aws cloudfront create-invalidation \
             --distribution-id "$DISTRIBUTION_ID" \
             --paths "/index.html" "/404.html" "/sitemap.xml" "/robots.txt" "/cv/cv.pdf" "/img/*"
+
+      - name: Check that the site serves this release
+        run: |
+          for _ in $(seq 30); do
+            curl -fsS --max-time 10 https://dianecenteno.engineer/ | cmp -s - dist/index.html && exit 0
+            sleep 10
+          done
+          echo "::error::the site does not serve $GITHUB_REF_NAME"
+          exit 1
+
+  # Last, so that a release on GitHub is one the site has served. The only job
+  # that can write to the repository, so it runs none of its code.
+  publish:
+    needs: deploy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Running an old release again redeploys it, and its page already exists.
+          if draft="$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)"; then
+            [ "$draft" = false ] || { echo "::error::$GITHUB_REF_NAME has a draft release: publish or delete it"; exit 1; }
+            echo "$GITHUB_REF_NAME is already published"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
