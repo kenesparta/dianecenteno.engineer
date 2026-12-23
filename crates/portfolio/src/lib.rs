@@ -6,6 +6,7 @@
 //! uses are validated here too.
 
 mod date;
+mod metadata;
 mod model;
 
 use std::collections::HashSet;
@@ -32,6 +33,11 @@ pub enum LoadError {
         path: PathBuf,
         source: imagesize::ImageError,
     },
+    #[error(
+        "{}: has EXIF, XMP or IPTC metadata, which can hold a location: remove it",
+        path.display()
+    )]
+    Metadata { path: PathBuf },
     #[error("{file}: {reason}")]
     Invalid { file: &'static str, reason: String },
 }
@@ -99,13 +105,24 @@ impl Portfolio {
 }
 
 /// Width and height in pixels of an image of `public/img/`, from its header.
-/// Only that directory is published, so an image anywhere else is an error.
+/// Only that directory is published, so an image anywhere else is an error, and
+/// so is one with metadata, which would be published with it.
 pub fn image_size(root: &Path, asset: &AssetPath) -> Result<(usize, usize), LoadError> {
     check("data", asset.starts_with("/img/"), || {
         format!("`{}` is not under /img/", &**asset)
     })?;
     let path = root.join("public").join(asset.trim_start_matches('/'));
-    match imagesize::size(&path) {
+    match fs::read(&path) {
+        Ok(image) => measure(path, &image),
+        Err(source) => Err(LoadError::Read { path, source }),
+    }
+}
+
+fn measure(path: PathBuf, image: &[u8]) -> Result<(usize, usize), LoadError> {
+    if metadata::has_metadata(image) {
+        return Err(LoadError::Metadata { path });
+    }
+    match imagesize::blob_size(image) {
         Ok(size) => Ok((size.width, size.height)),
         Err(source) => Err(LoadError::Image { path, source }),
     }
@@ -176,8 +193,41 @@ mod tests {
         assert!(matches!(size("/susan.jpg"), Err(LoadError::Invalid { .. })));
         assert!(matches!(
             size("/img/none.webp"),
-            Err(LoadError::Image { .. })
+            Err(LoadError::Read { .. })
         ));
+    }
+
+    #[test]
+    fn an_image_with_metadata_is_rejected() {
+        // A 2x1 image: SOF0 holds its size.
+        let size = b"\xff\xc0\x00\x0b\x08\x00\x01\x00\x02\x01\x01\x11\x00\xff\xd9";
+        let measure = |image: &[u8]| measure("photo.jpg".into(), image);
+
+        let clean = [b"\xff\xd8", &size[..]].concat();
+        assert_eq!(measure(&clean).unwrap(), (2, 1));
+
+        let photo = [b"\xff\xd8\xff\xe1\x00\x08Exif\0\0", &size[..]].concat();
+        assert!(matches!(measure(&photo), Err(LoadError::Metadata { .. })));
+    }
+
+    /// The repository is public, so even an image no page uses must be clean.
+    #[test]
+    fn no_committed_image_has_metadata() {
+        let mut folders = vec![repository().join("public/img")];
+        let mut images = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.file_name().is_some_and(|name| name != ".DS_Store") {
+                    let image = fs::read(&path).unwrap();
+                    measure(path, &image).unwrap();
+                    images += 1;
+                }
+            }
+        }
+        assert!(images > 0);
     }
 
     #[test]
