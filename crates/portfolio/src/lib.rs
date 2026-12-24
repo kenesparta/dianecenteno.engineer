@@ -1,9 +1,8 @@
 //! The content of the portfolio: `data/*.json`, parsed and validated.
 //!
-//! Native only. The site's `build.rs` loads it and compiles the result in, so
-//! an invalid entry stops the build and the wasm carries no JSON parser. The
-//! Typst CV (`cv/`) reads the same files, which is why the fields only the CV
-//! uses are validated here too.
+//! The site's `build.rs` loads it and compiles the result in, so an invalid
+//! entry stops the build. The Typst CV (`cv/`) reads the same files, which is
+//! why the fields only the CV uses are validated here too.
 
 mod date;
 mod metadata;

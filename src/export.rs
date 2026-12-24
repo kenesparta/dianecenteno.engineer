@@ -5,33 +5,26 @@ use std::hash::{DefaultHasher, Hasher};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use leptos::prelude::LeptosOptions;
 
 use crate::content::{EXPERIENCES, PROFILE, SKILLS};
-use crate::document::{self, Assets};
-use crate::{bundle, seo};
+use crate::{document, seo};
 
 pub const DIST: &str = "dist";
 const PUBLIC: &str = "public";
 
-/// Expects the output of `cargo leptos build --release`. Replaces `dist/`.
-pub fn run(options: &LeptosOptions) -> Result<()> {
-    let dist = Path::new(DIST);
+/// Replaces the directory `dist` with the site.
+pub fn run(dist: &Path) -> Result<()> {
     if dist.exists() {
-        fs::remove_dir_all(dist).context("cannot clear dist/")?;
+        fs::remove_dir_all(dist).with_context(|| format!("cannot clear {}", dist.display()))?;
     }
     for image in images() {
         let file = image.trim_start_matches('/');
         write(&dist.join(file), read(&Path::new(PUBLIC).join(file))?)?;
     }
 
-    let name = &options.output_name;
-    let pkg = Path::new(&*options.site_root).join(&*options.site_pkg_dir);
-    let built = |extension: &str| pkg.join(format!("{name}.{extension}"));
-
-    // A file is named after its content, so whatever names another one is
-    // written after it: the fonts before the CSS, the wasm before the glue.
-    let mut css = read_text(&built("css"))?;
+    // A file is named after its content, so the fonts come before the CSS that
+    // names them, and the CSS before the HTML.
+    let mut css = read_text(Path::new("style/main.css"))?;
     for font in files(&Path::new(PUBLIC).join("fonts"))? {
         let (stem, extension) = font.rsplit_once('.').context("font without extension")?;
         let bytes = read(&Path::new(PUBLIC).join("fonts").join(&font))?;
@@ -42,18 +35,11 @@ pub fn run(options: &LeptosOptions) -> Result<()> {
         !css.contains("/fonts/"),
         "style/main.css links a font missing from public/fonts/"
     );
-    let css = write_hashed(dist, name, "css", css.as_bytes())?;
+    let css = write_hashed(dist, "dianecenteno", "css", css.as_bytes())?;
 
-    let wasm = write_hashed(dist, name, "wasm", &read(&built("wasm"))?)?;
-    let js = bundle::self_starting(&read_text(&built("js"))?, &wasm);
-    let js = write_hashed(dist, name, "js", js.as_bytes())?;
-
-    let assets = Assets {
-        css: format!("/assets/{css}"),
-        js: format!("/assets/{js}"),
-    };
-    write(&dist.join("index.html"), document::index(&assets, None))?;
-    write(&dist.join("404.html"), document::not_found(&assets))?;
+    let css = format!("/assets/{css}");
+    write(&dist.join("index.html"), document::index(&css))?;
+    write(&dist.join("404.html"), document::not_found(&css))?;
     write(&dist.join("sitemap.xml"), seo::sitemap_xml())?;
     write(&dist.join("robots.txt"), seo::robots_txt())
 }
@@ -109,15 +95,35 @@ mod tests {
 
     #[test]
     fn exactly_the_images_the_pages_link_are_published() {
-        let assets = Assets {
-            css: "/assets/site.css".into(),
-            js: "/assets/site.js".into(),
-        };
-        let html = document::index(&assets, None) + &document::not_found(&assets);
+        let css = "/assets/site.css";
+        let html = document::index(css) + &document::not_found(css);
         let linked: BTreeSet<&str> = html
             .match_indices("/img/")
             .filter_map(|(start, _)| html[start..].split('"').next())
             .collect();
         assert_eq!(images().collect::<BTreeSet<_>>(), linked);
+    }
+
+    /// No pull request runs release.yml. Its upload stops halfway on a kind of
+    /// file that `assets/` lacks, and would leave out one that it does not name.
+    #[test]
+    fn the_release_uploads_the_kinds_of_asset_that_exist() -> Result<()> {
+        let dist = Path::new(env!("OUT_DIR")).join("dist");
+        run(&dist)?;
+        let assets = files(&dist.join("assets"))?;
+        let exported: BTreeSet<&str> = assets
+            .iter()
+            .filter_map(|file| Some(file.rsplit_once('.')?.1))
+            .collect();
+        assert_eq!(exported, BTreeSet::from(["css", "woff2"]));
+
+        let workflow = read_text(Path::new(".github/workflows/release.yml"))?;
+        let uploaded: BTreeSet<&str> = workflow
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("publish_hashed "))
+            .filter_map(|arguments| arguments.split(' ').next())
+            .collect();
+        assert_eq!(uploaded, exported);
+        Ok(())
     }
 }

@@ -1,24 +1,14 @@
 //! The two HTML documents of the site, rendered to strings.
 
 use leptos::html::meta;
-use leptos::hydration::AutoReload;
 use leptos::prelude::*;
 
-use crate::app::App;
-use crate::app::pages::NotFoundPage;
+use crate::app::pages::{HomePage, NotFoundPage};
 use crate::content::{PROFILE, SEO};
 use crate::seo;
 
-/// URLs of the files the documents link.
-pub struct Assets {
-    pub css: String,
-    pub js: String,
-}
-
-/// `index.html`: the whole page, readable without the wasm that hydrates it.
-///
-/// `watch` adds cargo-leptos's live reload; the export passes `None`.
-pub fn index(assets: &Assets, watch: Option<LeptosOptions>) -> String {
+/// `index.html`: the whole page. `css` is the URL of the stylesheet.
+pub fn index(css: &str) -> String {
     let canonical = format!("{}/", SEO.site_url);
     let social_title = format!("{} — {}", PROFILE.name, PROFILE.profession);
     let social_image = format!("{}{}", SEO.site_url, PROFILE.portrait.src);
@@ -64,23 +54,19 @@ pub fn index(assets: &Assets, watch: Option<LeptosOptions>) -> String {
                     <meta name="twitter:image" content=social_image/>
                     <meta name="twitter:image:alt" content=PROFILE.portrait_alt/>
 
-                    <link rel="stylesheet" href=assets.css.clone()/>
+                    <link rel="stylesheet" href=css/>
                     <script type="application/ld+json" inner_html=seo::person_json_ld()></script>
-                    // An external module, never an inline script: a static host
-                    // has no per-request nonce to allow one with.
-                    <script type="module" src=assets.js.clone()></script>
-                    {watch.map(|options| view! { <AutoReload options/> })}
                 </head>
                 <body>
-                    <App/>
+                    <HomePage/>
                 </body>
             </html>
         }
     })
 }
 
-/// `404.html`: plain HTML, with no script.
-pub fn not_found(assets: &Assets) -> String {
+/// `404.html`.
+pub fn not_found(css: &str) -> String {
     render(|| {
         view! {
             <!DOCTYPE html>
@@ -91,7 +77,7 @@ pub fn not_found(assets: &Assets) -> String {
                     <title>{format!("Página no encontrada — {}", PROFILE.name)}</title>
                     <meta name="robots" content="noindex,nofollow"/>
                     <meta name="theme-color" content=THEME_COLOR/>
-                    <link rel="stylesheet" href=assets.css.clone()/>
+                    <link rel="stylesheet" href=css/>
                 </head>
                 <body>
                     <NotFoundPage/>
@@ -104,24 +90,24 @@ pub fn not_found(assets: &Assets) -> String {
 /// `--color-primary` of `style/main.css`.
 const THEME_COLOR: &str = "#126a36";
 
+/// Leptos marks some places in the HTML with an empty comment, `<!>`, for the
+/// script that hydrates it. This site has none, so they go. Text cannot hold
+/// one: Leptos escapes it, and so does the JSON-LD.
 fn render<V: IntoView>(document: impl FnOnce() -> V) -> String {
-    Owner::new().with(|| document().to_html())
+    Owner::new()
+        .with(|| document().to_html())
+        .replace("<!>", "")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assets() -> Assets {
-        Assets {
-            css: "/assets/site.css".into(),
-            js: "/assets/site.js".into(),
-        }
-    }
+    const CSS: &str = "/assets/site.css";
 
     #[test]
-    fn index_is_complete_without_the_wasm() {
-        let html = index(&assets(), None);
+    fn index_is_complete() {
+        let html = index(CSS);
         for expected in [
             r#"<html lang="es-PE">"#,
             r#"<link rel="canonical" href="https://dianecenteno.engineer/">"#,
@@ -146,15 +132,26 @@ mod tests {
 
     #[test]
     fn documents_hold_nothing_a_strict_csp_blocks() {
-        let (index, not_found) = (index(&assets(), None), not_found(&assets()));
-        for html in [&index, &not_found] {
+        for html in [index(CSS), not_found(CSS)] {
+            assert!(html.contains(r#"<link rel="stylesheet" href="/assets/site.css">"#));
             assert!(!html.contains(" style="));
             assert!(!html.contains("<style"));
         }
-        // The JSON-LD is data; the only code is the external module.
-        assert_eq!(index.matches("<script").count(), 2);
+    }
+
+    #[test]
+    fn documents_are_plain_html() {
+        let (index, not_found) = (index(CSS), not_found(CSS));
+        for html in [&index, &not_found] {
+            // `<!DOCTYPE html>` and no comment of any form.
+            assert_eq!(html.matches("<!").count(), 1);
+            for script in [".js", ".mjs", ".wasm", "modulepreload", "javascript:"] {
+                assert!(!html.contains(script), "found {script}");
+            }
+        }
+        // The JSON-LD is data, not code.
+        assert_eq!(index.matches("<script").count(), 1);
         assert!(index.contains(r#"<script type="application/ld+json">"#));
-        assert!(index.contains(r#"<script type="module" src="/assets/site.js"></script>"#));
         assert!(!not_found.contains("<script"));
         assert!(not_found.contains(r#"<meta name="robots" content="noindex,nofollow">"#));
     }

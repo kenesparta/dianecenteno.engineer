@@ -1,7 +1,7 @@
 //! Compiles `data/*.json` into the statics of `src/content.rs`.
 //!
 //! The data is validated here, so a bad entry or a missing image fails the
-//! build, and the wasm gets plain `&'static str`s instead of a JSON parser.
+//! build, and the pages use plain `&'static str`s.
 
 use std::cmp::Reverse;
 use std::error::Error;
@@ -33,8 +33,7 @@ fn generate() -> Result<(), Box<dyn Error>> {
         ))
     };
 
-    // The Makefile sets it, so the server and the wasm agree on the date and a
-    // cached build script cannot keep an old one.
+    // The Makefile sets it, so a cached build script cannot keep an old date.
     let today = match env::var("BUILD_DATE") {
         Ok(date) if !date.is_empty() => Date::from_iso(&date)?,
         _ => Date::today(),

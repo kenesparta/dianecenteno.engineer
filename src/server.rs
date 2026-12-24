@@ -1,83 +1,70 @@
 //! Local servers. Production has none: CloudFront serves `dist/` from S3.
 
-use std::net::SocketAddr;
+use std::env;
+use std::net::Ipv4Addr;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use axum::Router;
-use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, Uri, header};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{any, get};
-use leptos::prelude::LeptosOptions;
+use axum::routing::{MethodRouter, any, get};
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::bundle;
-use crate::document::{self, Assets};
 use crate::export::DIST;
 
-/// The policy CloudFront must send for the wasm to run; `preview` enforces it.
+/// The policy for CloudFront to send. Both servers enforce it.
 ///
-/// `script-src` runs the wasm and its glue, and `connect-src` lets the glue
-/// fetch it. Without them the page still reads whole, but never hydrates.
+/// The pages have no script: their JSON-LD is data, which `script-src` does not
+/// concern. `object-src` is for the viewers that browsers open the CV in.
 /// CloudFront's also has `upgrade-insecure-requests`, left out here because
 /// Safari would upgrade this plain HTTP server's assets too.
-pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; \
-     script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; \
-     img-src 'self'; font-src 'self'; object-src 'self'; base-uri 'none'; form-action 'none'; \
-     frame-ancestors 'self'";
+pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'none'; \
+     style-src 'self'; img-src 'self'; font-src 'self'; object-src 'self'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'self'";
 
-/// Serves what cargo-leptos last built, with live reload. cargo-leptos restarts
-/// it when the code or the data change.
-pub async fn develop(options: LeptosOptions) -> Result<()> {
-    let LeptosOptions {
-        output_name: name,
-        site_root,
-        site_pkg_dir: pkg,
-        site_addr,
-        ..
-    } = options.clone();
-    let assets = || Assets {
-        css: format!("/{pkg}/{name}.css"),
-        js: format!("/{pkg}/{name}.js"),
-    };
-    let index = document::index(&assets(), Some(options));
-    let not_found = document::not_found(&assets());
-    let js = Path::new(&*site_root)
-        .join(&*pkg)
-        .join(format!("{name}.js"));
-    let wasm = format!("{name}.wasm");
-
-    let app = Router::new()
-        .route("/", get(async || Html(index)))
-        .route(&assets().js, get(async move || glue(&js, &wasm)))
-        .route("/cv/cv.pdf", get(cv))
-        .fallback_service(ServeDir::new(&*site_root).fallback(not_found_page(not_found)))
-        // File names do not change between builds here, so a cached wasm could
-        // hydrate newer HTML.
-        .layer(with_header(header::CACHE_CONTROL, "no-cache"));
-    serve(app, site_addr).await
+/// Serves the site while it is being edited: loading a page, the 404 page too,
+/// exports it again, and loading the CV compiles it again, so a reload shows the
+/// change.
+pub async fn develop() -> Result<()> {
+    let app = site(
+        Router::new()
+            .route("/", get(|| export("index.html")))
+            .route("/cv/cv.pdf", get(cv)),
+        any(|uri: Uri| missing(uri, export)),
+    );
+    serve(app.layer(with_header(header::CACHE_CONTROL, "no-cache"))).await
 }
 
 /// Serves `dist/` as CloudFront does: same policy, same 404.
-pub async fn preview(addr: SocketAddr) -> Result<()> {
-    let not_found = std::fs::read_to_string(Path::new(DIST).join("404.html"))
-        .context("no dist/404.html: run `make build` first")?;
-    let app = Router::new()
-        .fallback_service(ServeDir::new(DIST).fallback(not_found_page(not_found)))
+pub async fn preview() -> Result<()> {
+    let not_found = async || page("404.html").map(|html| (StatusCode::NOT_FOUND, html));
+    serve(site(Router::new(), any(not_found))).await
+}
+
+/// `routes`, `dist/` for every other path, and `missing` for what it lacks.
+fn site(routes: Router, missing: MethodRouter) -> Router {
+    routes
+        .fallback_service(ServeDir::new(DIST).fallback(missing))
         .layer(with_header(
             header::CONTENT_SECURITY_POLICY,
             CONTENT_SECURITY_POLICY,
-        ));
-    serve(app, addr).await
+        ))
 }
 
-async fn serve(app: Router, addr: SocketAddr) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr)
+/// Listens on port 3000, or on `PORT`.
+async fn serve(app: Router) -> Result<()> {
+    let port = match env::var("PORT") {
+        Ok(port) => port.parse().context("PORT is not a port number")?,
+        Err(_) => 3000,
+    };
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
-        .with_context(|| format!("cannot listen on {addr}"))?;
-    println!("listening on http://{addr}");
+        .with_context(|| format!("cannot listen on port {port}"))?;
+    println!("listening on http://{}", listener.local_addr()?);
     Ok(axum::serve(listener, app).await?)
 }
 
@@ -85,40 +72,67 @@ fn with_header(name: HeaderName, value: &'static str) -> SetResponseHeaderLayer<
     SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value))
 }
 
-fn not_found_page(html: String) -> axum::routing::MethodRouter {
-    any(async || (StatusCode::NOT_FOUND, Html(html)))
+/// The page `file` as the code and the data are now. Cargo compiles what
+/// changed, and its errors reach the browser.
+async fn export(file: &'static str) -> Result<Html<String>, ServerError> {
+    // Two exports at once would clear each other's files.
+    static EXPORT: Mutex<()> = Mutex::const_new(());
+    let _guard = EXPORT.lock().await;
+    output(Command::new("cargo").args(["run", "--quiet", "--", "export"])).await?;
+    page(file)
 }
 
-/// The glue as the export writes it, so development starts the wasm the same way.
-fn glue(js: &Path, wasm: &str) -> Result<Response, ServerError> {
-    let js = std::fs::read_to_string(js)?;
-    let headers = [(header::CONTENT_TYPE, "text/javascript")];
-    Ok((headers, bundle::self_starting(&js, wasm)).into_response())
+/// The answer in development for what `dist/` lacks: the 404 page, exported
+/// again, for a page, and an empty 404 for a file. Browsers ask for files by
+/// themselves, `/favicon.ico` on every load, and an export for each would clear
+/// `dist/` under the page that is loading.
+async fn missing<F>(uri: Uri, export: fn(&'static str) -> F) -> Result<Response, ServerError>
+where
+    F: Future<Output = Result<Html<String>, ServerError>>,
+{
+    let extension = Path::new(uri.path()).extension();
+    if extension.is_some_and(|extension| extension != "html") {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    Ok((StatusCode::NOT_FOUND, export("404.html").await?).into_response())
+}
+
+fn page(file: &str) -> Result<Html<String>, ServerError> {
+    let html = std::fs::read_to_string(Path::new(DIST).join(file))
+        .with_context(|| format!("cannot read {DIST}/{file}: run `make build` first"))?;
+    Ok(Html(html))
 }
 
 /// The CV, compiled by Typst on each request.
 async fn cv() -> Result<Response, ServerError> {
-    let typst = Command::new("typst")
-        .args(["compile", "--root", ".", "--font-path", "fonts"])
-        .args([
-            "--ignore-system-fonts",
-            "--format",
-            "pdf",
-            "cv/main.typ",
-            "-",
-        ])
-        .output()
-        .await
-        .context("cannot run typst")?;
-    ensure_success(&typst)?;
+    let pdf = output(
+        Command::new("typst")
+            .args(["compile", "--root", ".", "--font-path", "fonts"])
+            .args([
+                "--ignore-system-fonts",
+                "--format",
+                "pdf",
+                "cv/main.typ",
+                "-",
+            ]),
+    )
+    .await?;
     let headers = [(header::CONTENT_TYPE, "application/pdf")];
-    Ok((headers, typst.stdout).into_response())
+    Ok((headers, pdf).into_response())
 }
 
-fn ensure_success(output: &std::process::Output) -> Result<()> {
+/// What `command` prints. It dies with the request that ran it.
+async fn output(command: &mut Command) -> Result<Vec<u8>> {
+    let program = command.as_std().get_program().to_owned();
+    let program = program.display();
+    let output = command
+        .kill_on_drop(true)
+        .output()
+        .await
+        .with_context(|| format!("cannot run {program}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    ensure!(output.status.success(), "typst failed:\n{stderr}");
-    Ok(())
+    ensure!(output.status.success(), "{program} failed:\n{stderr}");
+    Ok(output.stdout)
 }
 
 /// Any failure, as a 500 with its cause: only ever shown to the developer.
@@ -133,5 +147,33 @@ impl<E: Into<anyhow::Error>> From<E> for ServerError {
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
         (StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", self.0)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_page_is_exported_again_and_a_missing_file_is_not() -> Result<()> {
+        for (path, expected) in [
+            ("/nope", "exported 404.html"),
+            ("/no/existe/", "exported 404.html"),
+            ("/nope.html?a=b.png", "exported 404.html"),
+            ("/favicon.ico", ""),
+            ("/img/none.webp", ""),
+            ("/assets/dianecenteno-0.css?a=b", ""),
+        ] {
+            let export = |file| async move { Ok(Html(format!("exported {file}"))) };
+            let response = missing(Uri::from_static(path), export)
+                .await
+                .map_err(|error| error.0)?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            let body = to_bytes(response.into_body(), usize::MAX).await?;
+            assert_eq!(body, expected, "{path}");
+        }
+        Ok(())
     }
 }
