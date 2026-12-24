@@ -3,8 +3,7 @@ use leptos::prelude::*;
 use crate::content::{BUILD_YEAR, PROFILE};
 
 // release.yml sets both to the tag and commit it publishes. They are read at
-// compile time, into the HTML and the wasm alike, so hydration finds the same
-// text. Any other build has neither and shows "dev".
+// compile time. Any other build has neither and shows "dev".
 const APP_VERSION: Option<&str> = option_env!("APP_VERSION");
 const APP_BUILD: Option<&str> = option_env!("APP_BUILD");
 

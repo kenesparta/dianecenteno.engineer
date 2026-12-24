@@ -16,70 +16,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [lints.rust]
 unsafe_code = "forbid"
 
+# Native only: this program writes the site and serves it locally. None of it ships.
 [dependencies]
-# Compiled to wasm for hydration and to native for the prerender.
-leptos = "0.8.23"
-
-# Hydration only (the wasm artifact). cargo-leptos runs the wasm-bindgen CLI whose
-# version matches Cargo.lock; CI installs it beforehand, with a verified checksum.
-console_error_panic_hook = { version = "0.1", optional = true }
-wasm-bindgen = { version = "0.2", optional = true }
-
-# Native only: the static export and the local servers. Nothing here ships.
-anyhow = { version = "1", optional = true }
-axum = { version = "0.8", optional = true }
-serde_json = { version = "1", optional = true }
-tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread"], optional = true }
-tower-http = { version = "0.7", features = ["fs", "set-header"], optional = true }
+anyhow = "1"
+axum = "0.8"
+# Renders the HTML. Nothing hydrates it.
+leptos = { version = "0.8.23", features = ["ssr"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "process", "rt-multi-thread", "sync"] }
+tower-http = { version = "0.7", features = ["fs", "set-header"] }
 
 [build-dependencies]
 portfolio = { path = "crates/portfolio" }
 
-[features]
-default = []
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
-ssr = [
-    "leptos/ssr",
-    "dep:anyhow",
-    "dep:axum",
-    "dep:serde_json",
-    "dep:tokio",
-    "dep:tower-http",
-]
-
-[package.metadata.leptos]
-output-name = "dianecenteno"
-site-root = "target/site"
-site-pkg-dir = "pkg"
-style-file = "style/main.css"
-assets-dir = "public"
-site-addr = "127.0.0.1:3000"
-reload-port = 3001
-browserquery = "defaults"
-# What build.rs reads: a change must recompile, not just copy the file.
-watch-additional-files = ["data", "public/img"]
-
-bin-features = ["ssr"]
-bin-default-features = false
-
-lib-features = ["hydrate"]
-lib-default-features = false
-lib-profile-release = "wasm-release"
-
 [profile.dev]
 debug = "line-tables-only"
-
-# The wasm artifact: size over speed.
-[profile.wasm-release]
-inherits = "release"
-opt-level = 'z'
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
